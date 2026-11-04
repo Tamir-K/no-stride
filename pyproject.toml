@@ -1,0 +1,14 @@
+[project]
+name = "no-stride"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "brotli>=1.2.1",
+    "jupyter>=1.1.1",
+    "pandas>=2.0.3",
+    "pyarrow>=17.0.0",
+    "requests>=2.32.4",
+    "tqdm>=4.70.1",
+]
