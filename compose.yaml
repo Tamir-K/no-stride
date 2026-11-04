@@ -1,6 +1,14 @@
 version: '0.1'
 
 services:
+  minio-init:
+    image: docker.io/pgsty/minio:latest
+    depends_on:
+      - minio
+    entrypoint: sh -c "sleep 5 && mc alias set minio http://minio:9000 minioadmin minioadmin && mc mb --ignore-existing minio/databus && mc anonymous set public minio/databus"
+    profiles:
+      - init
+
   minio:
     image: docker.io/pgsty/minio:latest
     container_name: minio
