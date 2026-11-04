@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DuckDB WASM Demo</title>
+  <script defer src="https://analytics.alexandershank.com/script.js"
+    data-website-id="8eb54b24-8565-4d6a-8981-25126663360f" data-domains="duckdb-wasm-demo.alexandershank.com"
+    data-exclude-search="true" data-tag="duckdb-wasm-demo"></script>
+  <link rel="icon" type="image/svg+xml" href="/public/duck.svg" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/water.css@2/out/water.css" />
+  <style>
+    /* groups a Query + Results pair behind a single subtle outline */
+    .qr-block {
+      width: 100%;
+      margin-bottom: 1.5em;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    /* small section label for "Query" / "Results" */
+    .qr-label {
+      margin: 0;
+      padding: 0.4rem 0.75rem;
+      font-size: 0.75rem;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      background: var(--background-alt);
+    }
+
+    /* any label that isn't the first child separates the pair */
+    .qr-block .qr-label:not(:first-child) {
+      border-top: 1px solid var(--border);
+    }
+
+    /* shared code-block look for the query and for plain-text results
+         (e.g. "Table created!") so they have identical padding/margin */
+    .qr-block .qr-query,
+    .qr-block .qr-msg {
+      margin: 0;
+      padding: 0.75rem;
+      border: 0;
+      border-radius: 0;
+      background: var(--background);
+    }
+
+    /* results area has no padding of its own so text results match the
+         query exactly; when it holds a table we frame the scroll viewport
+         from the outside. Padding the scroll container itself would get
+         dropped by browsers at the scroll end, clipping the last column. */
+    .qr-results {
+      padding: 0;
+    }
+
+    .qr-results:has(.table-scroll) {
+      padding: 0.75rem;
+    }
+
+    /* the table lives in its own scroll container so it scrolls
+         horizontally the moment it is wider than the block, instead of
+         squashing columns or pushing the page wide */
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .qr-results table {
+      margin: 0;
+      /* override water.css's fixed/100% table so columns size to content
+           and the table can grow wider than the container to scroll */
+      table-layout: auto;
+      width: auto;
+      min-width: 100%;
+    }
+
+    .qr-results th,
+    .qr-results td {
+      white-space: nowrap;
+    }
+
+    /* sample query buttons: subtle, secondary chips */
+    .sample-queries {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      width: 100%;
+      margin-bottom: 1em;
+    }
+
+    .sample-btn {
+      margin: 0;
+      padding: 0.3rem 0.7rem;
+      font-size: 0.85rem;
+      background: transparent;
+      color: var(--text-main);
+      border: 1px solid var(--border);
+    }
+
+    .sample-btn:hover {
+      background: var(--background-alt);
+    }
+
+    /* interactive editor inside a qr-block */
+    #user-query {
+      display: block;
+      width: 100%;
+      padding: 0.75rem;
+      font-family: monospace;
+      border: 0;
+      border-radius: 0;
+      resize: vertical;
+      background: var(--background);
+    }
+
+    /* label row that also holds the run button, floated to the right */
+    .qr-label-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.25rem 0.4rem 0.25rem 0.75rem;
+    }
+
+    /* the run button stands out from the secondary sample chips */
+    .run-btn {
+      margin: 0;
+      padding: 0.25rem 1rem;
+      font-weight: bold;
+      font-size: 0.85rem;
+      text-transform: none;
+      letter-spacing: normal;
+      background: var(--links);
+      color: var(--background-body);
+      border: 0;
+    }
+
+    /* keep hover the same accent, just slightly brighter (water.css would
+         otherwise swap in its dark --button-hover background) */
+    .run-btn:hover {
+      background: var(--links);
+      filter: brightness(1.15);
+    }
+  </style>
+</head>
+
+<body>
+  <div style="display: flex; flex-direction: column">
+    <div style="display: flex; width: 100%">
+      <h1>DuckDB WASM Demo</h1>
+    </div>
+
+    <div style="display: flex; width: 100%; margin-bottom: 1em">
+      <code id="output-init" style="width: 100%; padding: 1rem">DuckDB initialization updates go here...</code>
+    </div>
+
+    <div id="output-container" style="display: none">
+
+      <h2>Run Custom Queries</h2>
+
+      <div id="sample-queries" class="sample-queries"></div>
+
+      <div class="qr-block">
+        <div class="qr-label qr-label-bar">
+          <span>Query</span>
+          <button id="run-query-btn" class="run-btn" type="button">
+            Run query
+          </button>
+        </div>
+        <textarea id="user-query" spellcheck="false" rows="8">
+SHOW TABLES;</textarea>
+        <p class="qr-label">Results</p>
+        <div id="user-query-results" class="qr-results">
+          <pre class="qr-msg"><code>Results will appear here after you run a query.</code></pre>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+
+</html>
