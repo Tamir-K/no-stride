@@ -26,11 +26,12 @@ async function initDB() {
   conn = await db.connect();
 
   await conn.query('load httpfs;');
-  await conn.query("SET s3_url_style = 'path';");
-  await conn.query("SET s3_endpoint = '127.0.0.1:9000';");
-  await conn.query("SET s3_use_ssl = false;");
+  await conn.query("SET s3_url_style = 'vhost';");
+  await conn.query("SET s3_endpoint = 's3.amazonaws.com';");
+  await conn.query("SET s3_region = 'us-east-1';");
+  await conn.query("SET s3_use_ssl = true;");
   await conn.query(`CREATE VIEW siri_vehicle_locations AS
-                    SELECT * FROM read_parquet('s3://databus/transit_*.parquet');
+                    SELECT * FROM read_parquet('s3://databus-duckdb/transit_*.parquet');
                     `)
 
   output.textContent = "DuckDB initialized!";

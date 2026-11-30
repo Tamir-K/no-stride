@@ -9,9 +9,9 @@ The analytics stack runs entirely in the browser. DuckDB WASM executes SQL queri
 ## What's Included
 
 - **DuckDB WASM**: In-browser SQL analytics engine
-- **MinIO**: Local S3-compatible object storage (containerized)
+- **AWS S3**: Public-read bucket for the data (with CORS enabled for the site)
 - **Nginx**: Static website server
-- **Python Data Loader**: Script to populate MinIO with sample data
+- **Python Data Loader**: Script to download SIRI snapshots from the open-bus archive and load them into S3 as one Parquet file per day
 - **Jupyter Notebook**: Research and experimentation environment
 
 ## Requirements
@@ -23,12 +23,20 @@ The analytics stack runs entirely in the browser. DuckDB WASM executes SQL queri
 ## Getting Started
 
 ```bash
-# Start services
-docker compose up
+# Configure S3 credentials and bucket
+cp .env.example .env
+$EDITOR .env
 
-# Load data into MinIO
+# Load data into S3 (last 8 days; already-loaded days are skipped)
 uv run load_data.py
+
+# Start the website
+docker compose up
 
 # Open the website
 # Navigate to http://localhost (or your configured port)
 ```
+
+The loader writes `transit_YYYY-MM-DD.parquet` to the bucket. The bucket must already
+exist and allow anonymous `GetObject`/`ListBucket` (plus CORS for the site origin),
+since the browser reads it directly with DuckDB WASM.

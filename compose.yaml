@@ -1,19 +1,6 @@
 version: '0.1'
 
 services:
-  minio:
-    image: docker.io/pgsty/minio:latest
-    container_name: minio
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    volumes:
-      - ./data:/minio/data
-    command: server /minio/data --console-address ":9001"
-  
   duckdb-webshell:
     image: docker.io/library/nginx:latest
     ports:

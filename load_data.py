@@ -1,20 +1,40 @@
 import json
-from datetime import date
+import os
+from datetime import date, timedelta
 from html.parser import HTMLParser
-from io import BytesIO
+from tempfile import NamedTemporaryFile
 from urllib.parse import urljoin
 
 import brotli
 import pandas as pd
 import requests
+from dotenv import load_dotenv
 from minio import Minio
+from minio.error import S3Error
+from requests.adapters import HTTPAdapter
 from tqdm import tqdm
+from urllib3.util.retry import Retry
+
+load_dotenv()
+
+
+def env(name: str) -> str:
+    try:
+        return os.environ[name]
+    except KeyError:
+        raise SystemExit(f"Missing {name} in environment (see .env.example)") from None
+
 
 BASE_URL = "https://open-bus-siri-requester.hasadna.org.il"
-MINIO_CLIENT = Minio(
-    "localhost:9000", access_key="minioadmin", secret_key="minioadmin", secure=False
+BUCKET_NAME = env("S3_BUCKET")
+S3_REGION = env("S3_REGION")
+S3 = Minio(
+    f"s3.{S3_REGION}.amazonaws.com",
+    access_key=env("AWS_ACCESS_KEY_ID"),
+    secret_key=env("AWS_SECRET_ACCESS_KEY"),
+    region=S3_REGION,
+    secure=True,
 )
-BUCKET_NAME = "databus"
 
 
 class Links(HTMLParser):
@@ -27,6 +47,22 @@ class Links(HTMLParser):
             href = dict(attrs).get("href")
             if href:
                 self.hrefs.append(href)
+
+
+def make_session() -> requests.Session:
+    session = requests.Session()
+    session.headers["Accept-Encoding"] = "identity"
+    session.mount(
+        "https://",
+        HTTPAdapter(
+            max_retries=Retry(
+                total=5,
+                backoff_factor=0.5,
+                status_forcelist=(429, 500, 502, 503, 504),
+            )
+        ),
+    )
+    return session
 
 
 def list_links(session, folder_url):
@@ -50,7 +86,8 @@ def parse_snapshot(feed, snapshot_url):
             framed_ref = journey.get("FramedVehicleJourneyRef") or {}
 
             yield {
-                "snapshot_file": snapshot_url.rsplit("/", 1)[-1],
+                # day files span 24 hourly folders, so keep the hour: "07/00.br"
+                "snapshot_file": "/".join(snapshot_url.rsplit("/", 2)[-2:]),
                 "response_timestamp": response_timestamp,
                 "recorded_at": visit.get("RecordedAtTime"),
                 "vehicle_ref": journey.get("VehicleRef"),
@@ -68,23 +105,8 @@ def parse_snapshot(feed, snapshot_url):
             }
 
 
-def process_hour(hour_url: str, day: date, hour: int, session: requests.Session) -> str:
-    """Download and process all snapshots for one hour into a Parquet file and upload to MinIO.
-
-    Args:
-        hour_url: Full URL to the hour directory
-        day: The date being processed
-        hour: The hour number (0-23)
-        session: Requests session for HTTP calls
-
-    Returns:
-        The MinIO object name of the uploaded Parquet file
-    """
-    # Ensure bucket exists
-    if not MINIO_CLIENT.bucket_exists(BUCKET_NAME):
-        MINIO_CLIENT.make_bucket(BUCKET_NAME)
-
-    # Get all .br files for this hour
+def fetch_hour(session: requests.Session, hour_url: str) -> list[dict]:
+    """Download and parse every snapshot in one hour directory."""
     if not hour_url.endswith("/"):
         hour_url += "/"
 
@@ -94,59 +116,33 @@ def process_hour(hour_url: str, day: date, hour: int, session: requests.Session)
 
     rows = []
     for url in file_urls:
-        response = session.get(url, headers={"Accept-Encoding": "identity"}, timeout=60)
+        response = session.get(url, timeout=60)
         response.raise_for_status()
         feed = json.loads(brotli.decompress(response.content))
         rows.extend(parse_snapshot(feed, url))
-
-    df = pd.DataFrame(rows)
-
-    if not rows:
-        print(f"No rows for {day} {hour}:00; skipping")
-        return None
-
-    df = df.sort_values(
-        ["vehicle_ref", "recorded_at"], kind="stable", na_position="last"
-    )
-
-    # Create object name with hour
-    object_name = f"transit_{day:%Y-%m-%d}_{hour:02d}.parquet"
-
-    # Write to BytesIO instead of disk
-    parquet_buffer = BytesIO()
-    df.to_parquet(parquet_buffer, index=False)
-    parquet_buffer.seek(0)
-
-    # Upload to MinIO
-    MINIO_CLIENT.put_object(
-        BUCKET_NAME,
-        object_name,
-        parquet_buffer,
-        length=parquet_buffer.getbuffer().nbytes,
-        content_type="application/octet-stream",
-    )
-
-    print(f"Uploaded {len(df):,} rows to s3://{BUCKET_NAME}/{object_name}")
-    return object_name
+    return rows
 
 
-def process_day(day: date) -> list[str]:
-    """Download and process all snapshots for `day`, creating one Parquet file per hour and uploading to MinIO.
-
-    Args:
-        day: The date to process
+def process_day(day: date) -> str | None:
+    """Download every snapshot for `day` and upload one Parquet file to S3.
 
     Returns:
-        List of MinIO object names that were uploaded
+        The uploaded object name, or None if the day was already loaded / empty
     """
-    if not isinstance(day, date):
-        raise TypeError("day must be a datetime.date object")
+    object_name = f"transit_{day:%Y-%m-%d}.parquet"
 
-    day_path = day.strftime("%Y/%m/%d")
-    day_url = f"{BASE_URL}/{day_path}/"
+    try:
+        S3.stat_object(BUCKET_NAME, object_name)
+        print(f"Already loaded s3://{BUCKET_NAME}/{object_name}; skipping")
+        return None
+    except S3Error as error:
+        if error.code != "NoSuchKey":
+            raise
 
-    object_names = []
-    with requests.Session() as session:
+    day_url = f"{BASE_URL}/{day:%Y/%m/%d}/"
+
+    frames = []
+    with make_session() as session:
         # Day directory contains hour directories
         hour_urls = sorted(
             url
@@ -155,39 +151,46 @@ def process_day(day: date) -> list[str]:
         )
 
         for hour_url in tqdm(hour_urls, desc=day.isoformat()):
-            hour_str = hour_url.rstrip("/").rsplit("/", 1)[-1]
-            hour = int(hour_str)
-            object_name = process_hour(hour_url, day, hour, session)
-            object_names.append(object_name)
+            rows = fetch_hour(session, hour_url)
+            if rows:
+                frames.append(pd.DataFrame(rows))
 
-    return object_names
+    if not frames:
+        print(f"No rows for {day}; skipping")
+        return None
+
+    df = pd.concat(frames, ignore_index=True)
+    # Successive snapshots re-report the same visit, so drop rows that differ
+    # only by which snapshot file carried them.
+    df = df.drop_duplicates(
+        subset=[
+            column
+            for column in df.columns
+            if column not in ("snapshot_file", "response_timestamp")
+        ]
+    )
+    for column in ("recorded_at", "response_timestamp"):
+        df[column] = pd.to_datetime(df[column], utc=True, format="ISO8601")
+    df = df.sort_values(
+        ["vehicle_ref", "recorded_at"], kind="stable", na_position="last"
+    )
+
+    with NamedTemporaryFile(suffix=".parquet") as tmp:
+        df.to_parquet(tmp.name, index=False)
+        S3.fput_object(
+            BUCKET_NAME,
+            object_name,
+            tmp.name,
+            content_type="application/vnd.apache.parquet",
+        )
+
+    print(f"Uploaded {len(df):,} rows to s3://{BUCKET_NAME}/{object_name}")
+    return object_name
 
 
 def main():
-
-    # Ensure bucket exists
-    if not MINIO_CLIENT.bucket_exists(BUCKET_NAME):
-        MINIO_CLIENT.make_bucket(BUCKET_NAME)
-
-        policy = {
-            "Version": "2012-10-17",
-            "Statement": [
-                {
-                    "Effect": "Allow",
-                    "Principal": {"AWS": "*"},
-                    "Action": ["s3:GetObject", "s3:ListBucket"],
-                    "Resource": [
-                        f"arn:aws:s3:::{BUCKET_NAME}/*",
-                        f"arn:aws:s3:::{BUCKET_NAME}",
-                    ],
-                }
-            ],
-        }
-
-        MINIO_CLIENT.set_bucket_policy(BUCKET_NAME, json.dumps(policy))
-
-    for day in pd.date_range(end=date.today(), periods=8, inclusive="left"):
-        process_day(day)
+    for days_ago in range(8, 0, -1):
+        process_day(date.today() - timedelta(days=days_ago))
 
 
 if __name__ == "__main__":
